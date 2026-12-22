@@ -30,8 +30,6 @@ class IdempotencyConflictError(ValueError):
 
 
 class IdempotencyExecutor:
-    def execute(
-        self, key: str, payload: str, operation: Callable[[str], R]
-    ) -> R:
+    def execute(self, key: str, payload: str, operation: Callable[[str], R]) -> R:
         # TODO: Replay matching requests and reject conflicting payloads.
         raise NotImplementedError

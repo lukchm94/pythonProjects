@@ -14,3 +14,4 @@ distribution = false
 
 [tool.pdm.scripts]
 cache = "python base.py"
+cache_ttl = "python ttl_base.py"
