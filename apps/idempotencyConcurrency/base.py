@@ -32,9 +32,118 @@ class IdempotencyConflictError(ValueError):
     """Raised when a key is reused with a different payload."""
 
 
-class ConcurrentIdempotencyExecutor:
-    def execute(
+class Operation[R]:
+    processing_lock: bool
+    completed: bool
+    result: R | None
+    payload: str
+
+    def __init__(self, lock: bool, completed: bool, res: R | None, payload: str):
+        self.processing_lock = self._validate_bool(lock)
+        self.completed = self._validate_bool(completed)
+        self.result = res
+        self.payload = _utils_validate_str(payload)
+
+    def _validate_bool(self, value: bool | None) -> bool:
+        if not isinstance(value, bool):
+            raise ValueError("Value must be a boolean")
+
+        return value
+
+
+class ConcurrentIdempotencyExecutor[R]:
+    cache: dict[str, Operation]
+
+    def __init__(self):
+        self.cache = {}
+
+    def execute(self, key: str, payload: str, operation: Callable[[str], R]) -> R:
+
+        valid_key = _utils_validate_str(key)
+        valid_payload = _utils_validate_str(payload)
+
+        if self._is_key_used(valid_key):
+            current = self.cache.get(valid_key)
+
+            if (
+                current is not None
+                and current.payload is not None
+                and payload != current.payload
+            ):
+                raise IdempotencyConflictError()
+
+            concurent_result = self._wait_for_concurent_to_finish(valid_key, current)
+            if concurent_result:
+                return concurent_result
+            raise ValueError
+
+        res = self._process_new_key(valid_key, valid_payload, operation)
+
+        if res:
+            return res
+
+        raise ValueError()
+
+    def _is_key_used(self, key: str) -> bool:
+        if key not in self.cache:
+            return False
+
+        current = self.cache.get(key)
+        if current is not None and (not current.processing_lock or current.completed):
+            return False
+
+        return True
+
+    def _lock_key(self, key: str, payload: str) -> None:
+        self.cache[key] = Operation(True, False, None, payload)
+
+    def _process_new_key(
         self, key: str, payload: str, operation: Callable[[str], R]
-    ) -> R:
-        # TODO: Coordinate in-flight operations and replay successful results.
-        raise NotImplementedError
+    ) -> R | None:
+        self._lock_key(key, payload)
+
+        try:
+            res = operation(payload)
+
+            if res:
+                success_operation = Operation(False, True, res, payload)
+                self.cache[key] = success_operation
+                return res
+
+            self.cache.pop(key)
+
+            return res
+
+        except Exception:
+            self.cache.pop(key)
+
+            return None
+
+    def _wait_for_concurent_to_finish(
+        self, key: str, current: Operation | None
+    ) -> R | None:
+        if not current:
+            return None
+
+        processing: bool = current.processing_lock
+
+        while processing:
+            item = self.cache.get(key)
+
+            if item is not None and item.completed:
+                processing = False
+                return item.result
+
+        return current.result
+
+
+def _utils_validate_str(val: str | None) -> str:
+    if not isinstance(val, str) or val is None:
+        raise ValueError("Value must be string")
+
+    normalised = val.strip()
+
+    if len(normalised) == 0:
+        raise ValueError("Cannot process empty string")
+
+    return normalised
